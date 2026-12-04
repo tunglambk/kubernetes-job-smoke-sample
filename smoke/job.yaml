@@ -1,0 +1,70 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: synthetic-input-check
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 240
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: check
+          image: docker.io/library/python:3.12-slim
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          env:
+            - name: POC_CHECK
+              value: "public-smoke-fixture-v1"
+            - name: EXPECTED_POC_SHA256
+              value: "3ef38d59b759cb882c131a0f73c01647f31657cb2168c7ff2d40041bff20ce0f"
+          command: ["python3", "-B", "-c"]
+          args:
+            - |
+              """Check whether the PoC workload received the exact dummy value."""
+
+              import hashlib
+              import hmac
+              import os
+              import re
+              import sys
+
+
+              def main() -> int:
+                  expected = os.environ.get("EXPECTED_POC_SHA256", "")
+                  if not re.fullmatch(r"[0-9a-f]{64}", expected):
+                      print("FAIL: expected digest is missing or invalid")
+                      return 2
+
+                  value = os.environ.get("POC_CHECK")
+                  if not value:
+                      print("FAIL: POC_CHECK is missing or empty")
+                      return 1
+
+                  actual = hashlib.sha256(value.encode("utf-8")).hexdigest()
+                  if not hmac.compare_digest(actual, expected):
+                      print("FAIL: POC_CHECK does not match the test value")
+                      return 1
+
+                  print("PASS: POC_CHECK matches the test value")
+                  return 0
+
+
+              if __name__ == "__main__":
+                  sys.exit(main())
