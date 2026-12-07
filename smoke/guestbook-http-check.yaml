@@ -1,0 +1,50 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: guestbook-http-check
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 90
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: check
+          image: docker.io/library/python:3.12-slim
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          command: ["python3", "-Bu", "-c"]
+          args:
+            - |
+              from http.client import HTTPConnection, HTTPException
+
+              conn = HTTPConnection("guestbook-ui", 80, timeout=10)
+              try:
+                  conn.request("GET", "/")
+                  response = conn.getresponse()
+                  print(f"GET guestbook-ui:80/ -> HTTP {response.status}")
+                  if response.status != 200:
+                      raise SystemExit("FAIL: expected HTTP 200")
+                  if b"guestbook" not in response.read(65536).lower():
+                      raise SystemExit("FAIL: expected Guestbook in response body")
+                  print("PASS: Guestbook response body contains the expected marker")
+              except (OSError, HTTPException) as exc:
+                  raise SystemExit(f"FAIL: {type(exc).__name__}: {exc}") from exc
+              finally:
+                  conn.close()
