@@ -1,0 +1,67 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pvc-smoke-probe
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: vsphere-csi
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: pvc-smoke-write-read
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 240
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: check
+          image: docker.io/library/python:3.12-slim
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          volumeMounts:
+            - name: probe
+              mountPath: /probe
+          command: ["python3", "-Bu", "-c"]
+          args:
+            - |
+              import os
+              from pathlib import Path
+
+              marker = b"pvc-smoke-fixture-v1"
+              path = Path("/probe/probe.txt")
+              with path.open("wb") as stream:
+                  stream.write(marker)
+                  stream.flush()
+                  os.fsync(stream.fileno())
+              if path.read_bytes() != marker:
+                  raise SystemExit("FAIL: volume contents differ from the written fixture")
+              print(f"PASS: wrote and read {len(marker)} bytes on the PVC")
+      volumes:
+        - name: probe
+          persistentVolumeClaim:
+            claimName: pvc-smoke-probe
