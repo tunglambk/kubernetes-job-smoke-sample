@@ -1,0 +1,88 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: scratch-volume-scheduled-check
+spec:
+  schedule: "44 4 7 12 *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 60
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  suspend: false
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 90
+      ttlSecondsAfterFinished: 180
+      template:
+        spec:
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          volumes:
+            - name: scratch
+              emptyDir:
+                sizeLimit: 8Mi
+          initContainers:
+            - name: writer
+              image: docker.io/library/python:3.12-slim
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                  ephemeral-storage: 4Mi
+                limits:
+                  cpu: 100m
+                  memory: 64Mi
+                  ephemeral-storage: 16Mi
+              volumeMounts:
+                - name: scratch
+                  mountPath: /scratch
+              command: ["python3", "-Bu", "-c"]
+              args:
+                - |
+                  from pathlib import Path
+                  payload = b"poc-scratch-fixture-v1"
+                  Path("/scratch/probe.txt").write_bytes(payload)
+                  print(f"PASS: writer stored {len(payload)} bytes on emptyDir")
+          containers:
+            - name: reader
+              image: docker.io/library/python:3.12-slim
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                  ephemeral-storage: 4Mi
+                limits:
+                  cpu: 100m
+                  memory: 64Mi
+                  ephemeral-storage: 16Mi
+              volumeMounts:
+                - name: scratch
+                  mountPath: /scratch
+                  readOnly: true
+              command: ["python3", "-Bu", "-c"]
+              args:
+                - |
+                  from pathlib import Path
+                  payload = Path("/scratch/probe.txt").read_bytes()
+                  if payload != b"poc-scratch-fixture-v1":
+                      raise SystemExit("FAIL: scratch file content mismatch")
+                  print(f"PASS: reader verified {len(payload)} bytes written by the init container")
