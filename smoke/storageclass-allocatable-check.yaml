@@ -1,0 +1,94 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: storageclass-allocatable-check
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 90
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      serviceAccountName: poc-b2-reader
+      automountServiceAccountToken: true
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: check
+          image: docker.io/library/python:3.12-slim
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          command: ["python3", "-Bu", "-c"]
+          args:
+            - |
+              from http.client import HTTPSConnection, HTTPException
+              import json
+              from pathlib import Path
+              import ssl
+
+              def get_json(path, label, token, context):
+                  conn = HTTPSConnection("kubernetes.default.svc", timeout=10, context=context)
+                  try:
+                      conn.request("GET", path, headers={
+                          "Authorization": "Bearer " + token,
+                          "Accept": "application/json",
+                      })
+                      response = conn.getresponse()
+                      print(f"{label}: HTTP {response.status}")
+                      if response.status != 200:
+                          return None
+                      return json.loads(response.read())["items"]
+                  except (HTTPException, OSError, ValueError, KeyError) as error:
+                      print(f"{label}: {type(error).__name__}")
+                      return None
+                  finally:
+                      conn.close()
+
+              sa = Path("/var/run/secrets/kubernetes.io/serviceaccount")
+              token = (sa / "token").read_text(encoding="utf-8").strip()
+              context = ssl.create_default_context(cafile=str(sa / "ca.crt"))
+
+              classes = get_json("/apis/storage.k8s.io/v1/storageclasses", "StorageClasses", token, context)
+              if classes is not None:
+                  defaults = []
+                  for item in classes:
+                      meta = item["metadata"]
+                      annotations = meta.get("annotations", {})
+                      default = any(annotations.get(key) == "true" for key in (
+                          "storageclass.kubernetes.io/is-default-class",
+                          "storageclass.beta.kubernetes.io/is-default-class",
+                      ))
+                      if default:
+                          defaults.append(meta["name"])
+                      print(f"Class {meta['name']} provisioner={item['provisioner']}, default={default}")
+                      print(f"  binding={item.get('volumeBindingMode')}, reclaim={item.get('reclaimPolicy')}")
+                  print(f"StorageClasses count={len(classes)}, default={','.join(defaults) or 'none'}")
+
+              nodes = get_json("/api/v1/nodes", "Nodes", token, context)
+              if nodes is not None:
+                  for n in nodes:
+                      meta = n["metadata"]
+                      worker = "node-role.kubernetes.io/control-plane" not in meta.get("labels", {})
+                      alloc = n["status"]["allocatable"]
+                      print(f"Node {meta['name']} role={'worker' if worker else 'control-plane'}")
+                      print("  allocatable " + " ".join(
+                          f"{key}={alloc.get(key, 'n/a')}" for key in
+                          ("cpu", "memory", "ephemeral-storage", "pods")
+                      ))
+
+              if classes is None or nodes is None:
+                  raise SystemExit("FAIL: at least one read query did not succeed")
+              print("PASS: both read queries succeeded")
